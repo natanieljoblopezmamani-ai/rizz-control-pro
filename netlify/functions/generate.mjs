@@ -2,63 +2,102 @@
 import OpenAI from "openai";
 
 const headers = {
-  "Content-Type": "application/json; charset=utf-8",
-  "Cache-Control": "no-store",
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS"
+  "Content-Type": "application/json",
+  "Cache-Control": "no-store"
 };
 
-const reply = (body, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers });
+function reply(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers
+  });
+}
 
 export default async (request) => {
   if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers });
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...headers,
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type"
+      }
+    });
   }
 
   if (request.method !== "POST") {
     return reply({ error: "Método no permitido." }, 405);
   }
 
-  const apiKey = process.env.OPENAI_API_KEY;
+  const apiKey = process.env.GROQ_API_KEY;
+
   if (!apiKey) {
     return reply({
-      error: "Falta configurar OPENAI_API_KEY en Netlify."
+      error: "Falta configurar GROQ_API_KEY en Netlify."
     }, 500);
   }
 
   try {
     const body = await request.json();
+
     const {
-      mode, category, style, language, intensity,
-      context, received, notes, regenerateIndex, previous
+      mode,
+      category,
+      style,
+      language,
+      intensity,
+      context,
+      received,
+      notes,
+      regenerateIndex,
+      previous
     } = body || {};
 
     if (!context?.trim() && !received?.trim()) {
-      return reply({ error: "Añade contexto o un mensaje recibido." }, 400);
+      return reply({
+        error: "Añade contexto o un mensaje recibido."
+      }, 400);
     }
 
     if (mode === "responder" && !received?.trim()) {
-      return reply({ error: "Pega el mensaje que quieres responder." }, 400);
+      return reply({
+        error: "Añade el mensaje que recibiste."
+      }, 400);
     }
 
-    const client = new OpenAI({ apiKey });
+    const client = new OpenAI({
+      apiKey,
+      baseURL: "https://api.groq.com/openai/v1"
+    });
 
-    const prompt = `Eres RIZZ CONTROL PRO, un asistente de escritura conversacional en español. Ayudas a redactar mensajes naturales, atractivos y respetuosos. No uses manipulación, presión, acoso, engaño ni insistencia ante un rechazo. No asumas reciprocidad. No sexualices a menores.
+    const prompt = `
+Eres RIZZ CONTROL PRO, un asistente experto en conversación,
+carisma, coqueteo y comunicación social.
 
-Configuración:
-- Modo: ${mode === "responder" ? "Responder al mensaje recibido" : "Iniciar conversación"}
-- Situación: ${category || "Natural"}
-- Estilo: ${style || "Natural y espontáneo"}
-- Idioma: ${language || "Español latino natural"}
-- Intensidad: ${Math.max(1, Math.min(10, Number(intensity) || 5))}/10
-- Contexto: ${context || "No especificado"}
-- Mensaje recibido: ${received || "No aplica"}
-- Notas: ${notes || "Ninguna"}
+Genera exactamente 3 respuestas diferentes.
+Deben sonar naturales, humanas y originales.
+Evita frases robóticas, exageradas o repetitivas.
+Respeta los límites personales y el consentimiento.
 
-Crea exactamente tres propuestas diferentes, breves y listas para enviar. Que suenen humanas y naturales. Devuelve exclusivamente JSON válido con esta estructura:
-{"responses":["opción 1","opción 2","opción 3"]}`;
+Modo: ${mode || "generar"}
+Categoría: ${category || "general"}
+Estilo: ${style || "natural"}
+Idioma: ${language || "español"}
+Intensidad: ${intensity || "media"}
+Contexto: ${context || "No especificado"}
+Mensaje recibido: ${received || "Ninguno"}
+Notas: ${notes || "Ninguna"}
+
+Devuelve exclusivamente JSON válido con esta estructura:
+{
+  "responses": [
+    "Respuesta 1",
+    "Respuesta 2",
+    "Respuesta 3"
+  ]
+}
+`;
 
     const isSingle =
       Number.isInteger(regenerateIndex) &&
@@ -68,59 +107,91 @@ Crea exactamente tres propuestas diferentes, breves y listas para enviar. Que su
     const finalPrompt = isSingle
       ? `${prompt}
 
-Genera solamente una alternativa nueva para sustituir la opción ${regenerateIndex + 1}. No repitas esta respuesta anterior: ${String(previous || "").slice(0, 700)}.
-Devuelve JSON válido con esta estructura: {"response":"..."}.`
+Genera solamente una respuesta nueva para la posición ${regenerateIndex + 1}.
+No repitas estas respuestas anteriores:
+${JSON.stringify(previous || [])}
+
+Devuelve exclusivamente JSON válido:
+{"response":"Tu nueva respuesta"}`
       : prompt;
 
-    const result = await client.responses.create({
-      model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-      instructions: "Devuelve exclusivamente el JSON solicitado, sin markdown.",
-      input: finalPrompt,
-      store: false
+    const result = await client.chat.completions.create({
+      model: "openai/gpt-oss-20b",
+      messages: [
+        {
+          role: "system",
+          content: "Devuelve exclusivamente JSON válido, sin markdown."
+        },
+        {
+          role: "user",
+          content: finalPrompt
+        }
+      ],
+      temperature: 0.85,
+      max_tokens: 1000
     });
 
-    const raw = (result.output_text || "")
+    const raw = (
+      result.choices?.[0]?.message?.content || ""
+    )
       .trim()
       .replace(/^```(?:json)?\s*/i, "")
       .replace(/\s*```$/, "");
 
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return reply({ error: "La IA devolvió un formato inesperado. Inténtalo otra vez." }, 502);
-    }
+    const parsed = JSON.parse(raw);
 
     if (isSingle) {
-      if (typeof parsed.response !== "string" || !parsed.response.trim()) {
-        return reply({ error: "La IA no devolvió una respuesta válida." }, 502);
+      if (
+        typeof parsed.response !== "string" ||
+        !parsed.response.trim()
+      ) {
+        return reply({
+          error: "La IA no devolvió una respuesta válida."
+        }, 502);
       }
-      return reply({ response: parsed.response.trim() });
+
+      return reply({
+        response: parsed.response.trim()
+      });
     }
 
     if (
       !Array.isArray(parsed.responses) ||
       parsed.responses.length !== 3 ||
-      parsed.responses.some(x => typeof x !== "string" || !x.trim())
+      !parsed.responses.every(
+        item => typeof item === "string" && item.trim()
+      )
     ) {
-      return reply({ error: "La IA no devolvió las tres respuestas esperadas." }, 502);
-    }
-
-    return reply({ responses: parsed.responses.map(x => x.trim()) });
-
-  } catch (error) {
-    console.error("RIZZ generation error:", error?.message || error);
-
-    if (error?.status === 401) {
-      return reply({ error: "La clave API no es válida. Revísala en Netlify." }, 401);
-    }
-
-    if (error?.status === 429) {
-      return reply({ error: "Revisa los límites y la facturación de OpenAI API." }, 429);
+      return reply({
+        error: "La IA no devolvió las tres respuestas correctamente."
+      }, 502);
     }
 
     return reply({
-      error: "No se pudo generar. Comprueba la configuración e inténtalo de nuevo."
+      responses: parsed.responses.map(item => item.trim())
+    });
+
+  } catch (error) {
+    console.error(
+      "RIZZ generation error:",
+      error?.status,
+      error?.message || error
+    );
+
+    if (error?.status === 401) {
+      return reply({
+        error: "La clave de Groq no es válida."
+      }, 401);
+    }
+
+    if (error?.status === 429) {
+      return reply({
+        error: "Groq alcanzó su límite gratuito. Inténtalo más tarde."
+      }, 429);
+    }
+
+    return reply({
+      error: "No se pudo generar. Revisa la configuración de Groq e inténtalo de nuevo."
     }, 500);
   }
 };
